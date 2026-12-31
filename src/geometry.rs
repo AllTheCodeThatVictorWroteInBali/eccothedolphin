@@ -610,3 +610,126 @@ pub fn kelp_blade(height: f32, width: f32, bend: f32) -> Mesh {
     }
     mesh_from_triangles(&tris)
 }
+
+pub fn medusa() -> Mesh {
+    let mut faces = vec![];
+    let point = |i: usize, j: usize| {
+        let a = i as f32 * std::f32::consts::TAU / 48.;
+        let b = j as f32 * 1.58 / 10.;
+        let r = b.cos() * (1.14 + 0.055 * (a * 12.).cos());
+        Vec3::new(
+            a.cos() * r,
+            0.16 + b.sin() * 0.99 + 0.09 * r * (a * 6.).cos(),
+            a.sin() * r * 0.79,
+        )
+    };
+    for i in 0..48 {
+        for j in 0..10 {
+            let [a, b, c, d] = [
+                point(i, j),
+                point(i + 1, j),
+                point(i, j + 1),
+                point(i + 1, j + 1),
+            ];
+            faces.extend([[a, c, b], [b, c, d]]);
+        }
+    }
+    organic(&faces)
+}
+pub fn tendril() -> Mesh {
+    let mut tris = vec![];
+    let tip = |i: usize| {
+        let f = i as f32 / 12.;
+        Vec3::new(0.13 * (f * 8.).sin(), -f * 2.25, 0.14 * (f * 6.).cos())
+    };
+    for i in 0..12 {
+        let r = 0.073 - i as f32 * 0.004;
+        shoot(&mut tris, tip(i), tip(i + 1), r, r - 0.004);
+    }
+    organic(&tris)
+}
+
+// An asymmetric spindle with a pronounced brow and a narrow tail wrist.
+pub fn hunter() -> Mesh {
+    let ribs = interpolate(&[
+        [-1.74, 0.12, 0.075, 0.09, 0.],
+        [-1.36, 0.09, 0.19, 0.15, 0.],
+        [-0.84, 0.06, 0.35, 0.28, 0.],
+        [-0.14, 0.01, 0.63, 0.46, 0.],
+        [0.5, 0., 0.77, 0.53, 0.],
+        [0.99, -0.02, 0.64, 0.48, 0.],
+        [1.39, -0.13, 0.34, 0.29, 0.],
+        [1.64, -0.23, 0.04, 0.06, 0.],
+    ]);
+    let point = |i: usize, j: usize| {
+        let [x, y, h, d, _] = ribs[i];
+        let (s, c) = (j as f32 * std::f32::consts::TAU / 16.).sin_cos();
+        Vec3::new(x, y + h * c, d * s)
+    };
+    let mut tris = vec![];
+    for i in 0..ribs.len() - 1 {
+        for j in 0..16 {
+            let [a, b, c, d] = [
+                point(i, j),
+                point(i + 1, j),
+                point(i, j + 1),
+                point(i + 1, j + 1),
+            ];
+            tris.extend([[a, c, b], [b, c, d]]);
+        }
+    }
+    organic(&tris)
+}
+
+// Curl the tip back towards the mantle. Tapered cross sections keep the
+// silhouette smooth when the arm pivots and stretches.
+pub fn kraken_arm() -> Mesh {
+    let mut tris = vec![];
+    let bone = |i: usize| {
+        let t = i as f32 / 24.;
+        Vec3::new(
+            0.93 * (t * 5.5).sin() * t,
+            -6.4 * t + 1.42 * t.powi(6),
+            0.26 * (7. * t).sin(),
+        )
+    };
+    for i in 0..24 {
+        let r = 0.49 - 0.018 * i as f32;
+        shoot(&mut tris, bone(i), bone(i + 1), r, r - 0.018);
+    }
+    organic(&tris)
+}
+
+pub fn lure() -> Mesh {
+    let mut tris = Vec::new();
+    let point = |i: usize| {
+        let a = i as f32 * 2.65 / 16.;
+        Vec3::new(0.85 - 1.27 * a.cos(), 0.69 + 1.34 * a.sin(), 0.)
+    };
+    for i in 0..16 {
+        shoot(&mut tris, point(i), point(i + 1), 0.085, 0.082);
+    }
+    organic(&tris)
+}
+
+pub fn eel_tail() -> Mesh {
+    let mut tris = vec![];
+    let point = |i: usize, j: usize| {
+        let f = i as f32 / 42.;
+        let a = j as f32 * std::f32::consts::TAU / 12.;
+        let r = 0.77 * (1. - f).powf(0.82) + 0.025;
+        Vec3::new(-0.72 - 4.9 * f, r * a.cos(), r * a.sin() * 0.74)
+    };
+    for i in 0..42 {
+        for j in 0..12 {
+            let [a, b, c, d] = [
+                point(i, j),
+                point(i + 1, j),
+                point(i, j + 1),
+                point(i + 1, j + 1),
+            ];
+            tris.extend([[a, b, c], [b, d, c]]);
+        }
+    }
+    organic(&tris)
+}

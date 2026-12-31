@@ -18,7 +18,7 @@ impl Plugin for HudPlugin {
 }
 
 #[derive(Component)]
-struct BreathFill;
+struct BreathFill(bool);
 #[derive(Component)]
 struct SonarReady;
 #[derive(Component)]
@@ -146,9 +146,7 @@ fn build_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 ],
             )),
         ));
-        if i == 0 {
-            fill.insert(BreathFill);
-        }
+        fill.insert(BreathFill(i == 0));
         let child = fill.id();
         commands
             .spawn((
@@ -320,7 +318,7 @@ fn build_hud(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 
 fn update_hud(
     keys: Res<ButtonInput<KeyCode>>,
-    diagnostics: Res<DiagnosticsStore>,
+    (dive, diagnostics): (Res<crate::maze::Dive>, Res<DiagnosticsStore>),
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut state: ResMut<RunState>,
     mut player: Query<
@@ -335,7 +333,7 @@ fn update_hud(
     >,
     mut targets: Query<(&mut SonarTarget, &MeshMaterial3d<StandardMaterial>)>,
     mut gates: Query<&mut Transform, (With<Gate>, Without<Player>)>,
-    mut breath_fill: Query<&mut Node, (With<BreathFill>, Without<ClearPanel>)>,
+    mut breath_fill: Query<(&mut Node, &BreathFill), (With<BreathFill>, Without<ClearPanel>)>,
     mut sonar_ready: Query<&mut ImageNode, (With<SonarReady>, Without<GlyphPip>)>,
     mut depth: Query<
         &mut Text,
@@ -395,6 +393,7 @@ fn update_hud(
     }
     if state.cleared && keys.just_pressed(KeyCode::KeyR) {
         state.glyphs = 0;
+        state.run += 1;
         state.cleared = false;
         state.elapsed = 0.0;
         for (mut glyph, material) in &mut targets {
@@ -420,12 +419,21 @@ fn update_hud(
     let Ok((t, breath, _dash, _, stroke)) = player.single_mut() else {
         return;
     };
-    for mut node in &mut breath_fill {
-        node.width = percent(breath.0.clamp(0.0, 1.0) * 100.0);
+    for (mut node, bar) in &mut breath_fill {
+        node.width = percent((if bar.0 { breath.0 } else { dive.health }).clamp(0., 1.) * 100.);
     }
     let pulse = 0.5 + 0.5 * (state.elapsed * 2.8).sin();
     for mut color in &mut sonar_ready {
-        color.color = Color::srgba(1., 1., 1., 0.78 + 0.22 * pulse);
+        color.color = Color::srgba(
+            1.,
+            1.,
+            1.,
+            if dive.cooldown > 0. {
+                0.36
+            } else {
+                0.78 + 0.22 * pulse
+            },
+        );
     }
     let depth_m = ((12.0 - t.translation.y).max(0.0)).round() as i32;
     let count = state.glyphs as usize;
@@ -474,9 +482,13 @@ fn update_hud(
     }
     for mut txt in &mut clear_text {
         txt.0 = format!(
-            "LEVEL CLEAR\n\nThe Sunken Arch restored\n\nTime  {:02}:{:02.0}\n\nPress R to swim again",
+            "LEVEL CLEAR\n\nThe Sunken Arch restored\n\nPearls  {} / {}      Defeated  {}\nRelics  {} / 3\nTime  {:02}:{:02}\n\nPress R to swim again",
+            dive.pearls,
+            crate::maze::pearl_count(),
+            dive.kills,
+            dive.treasures.count_ones(),
             (state.elapsed as u32) / 60,
-            state.elapsed % 60.0
+            state.elapsed as u32 % 60
         );
     }
 }

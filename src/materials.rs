@@ -8,6 +8,12 @@ use bevy::{
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct ReefMaterial {
+    #[uniform(3)]
+    pub water: Vec4,
+    #[uniform(4)]
+    pub echoes: [Vec4; 3],
+    #[uniform(5)]
+    pub wake: Vec4,
     #[uniform(0)]
     pub tint: Vec4,
     #[texture(1)]
@@ -29,6 +35,8 @@ pub fn bake_field(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct SkinMaterial {
+    #[uniform(3)]
+    pub light: Vec4,
     #[texture(0)]
     #[sampler(1)]
     pub field: Handle<Image>,
@@ -136,6 +144,64 @@ pub fn bubble(images: &mut Assets<Image>) -> StandardMaterial {
         alpha_mode: AlphaMode::Blend,
         unlit: true,
         fog_enabled: false,
+        ..default()
+    }
+}
+
+// Shared falloff sprite for small local lights. No fullscreen glow pass.
+pub fn halo(images: &mut Assets<Image>) -> Handle<Image> {
+    let mut data = Vec::with_capacity(64 * 64 * 4);
+    for y in 0..64 {
+        for x in 0..64 {
+            let p = (Vec2::new(x as f32, y as f32) - Vec2::splat(31.5)) / 31.5;
+            let a = (1. - p.length()).max(0.).powi(2);
+            data.extend([255, 255, 255, (255. * a) as u8]);
+        }
+    }
+    images.add(Image::new(
+        Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    ))
+}
+
+pub fn shield(images: &mut Assets<Image>) -> StandardMaterial {
+    let mut data = Vec::with_capacity(128 * 128 * 4);
+    for j in 0..128 {
+        for i in 0..128 {
+            let p = (Vec2::new(i as f32, j as f32) - Vec2::splat(63.5)) / 63.5;
+            let r = p.length();
+            let d = (r - 0.84).abs();
+            let arc = 0.66 + 0.31 * (p.to_angle() * 5.).sin();
+            let alpha = arc
+                * (0.85 / (1. + 5200. * d * d) + 0.25 / (1. + 250. * d * d))
+                * (1. - r).clamp(0., 0.08)
+                * 12.5;
+            data.extend([65, 191, 255, (255. * alpha) as u8]);
+        }
+    }
+    let image = Image::new(
+        Extent3d {
+            width: 128,
+            height: 128,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    StandardMaterial {
+        base_color_texture: Some(images.add(image)),
+        unlit: true,
+        fog_enabled: false,
+        alpha_mode: AlphaMode::Add,
         ..default()
     }
 }

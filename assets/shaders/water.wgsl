@@ -5,12 +5,24 @@
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var field: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var tile: sampler;
 
+@group(#{MATERIAL_BIND_GROUP}) @binding(3) var<uniform> dive: vec4<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(4) var<uniform> echoes: array<vec4<f32>,3>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(5) var<uniform> wake: vec4<f32>;
+
+fn wake_height(x:f32,t:f32)->f32 {
+    let age=clamp(t-wake.y,0.,3.);
+    let d=abs(x-wake.x)-age*5.6;
+    return wake.z*(1.-smoothstep(0.,2.7,age))*0.37*cos(4.4*d)/(1.+d*d*0.46);
+}
+
 fn sample_field(p: vec2<f32>) -> vec4<f32> {
     return textureSampleLevel(field,tile,p,0.0);
 }
 
 fn water_light(h: f32) -> vec3<f32> {
-    let deep = vec3(0.014,0.075,0.17);
+    let violet=vec3(0.205,0.17,0.425);
+    let lagoon=vec3(0.024,0.37,0.43);
+    let deep=mix(mix(lagoon,violet,smoothstep(-119.,-84.,h)),vec3(0.03,0.28,0.46),smoothstep(-60.,-30.,h));
     let mid = vec3(0.028,0.346,0.548);
     let shallow = vec3(0.12,0.69,0.79);
     return mix(mix(deep,mid,smoothstep(-14.,1.,h)),shallow,smoothstep(0.,14.,h));
@@ -19,7 +31,9 @@ fn water_light(h: f32) -> vec3<f32> {
 // Waterline in the swim plane. Keep the wave height independent of camera
 // tilt so the crest stays registered with the dolphin's actual crossing.
 fn wave(x:f32,t:f32) -> f32 {
-    return 0.10*sin(1.16*x+t*1.66)+0.067*sin(x*2.04-t*1.78)+0.028*sin(x*4.61+t*2.3);
+    let swell=sin(0.79*x-t*1.83+0.33*sin(0.43*x+t));
+    let ripple=sin(1.93*x+2.3*t+0.5*swell);
+    return wake_height(x,t)+0.21*swell+0.078*ripple+0.044*sin(4.18*x-3.6*t+ripple)+0.049*swell*swell;
 }
 
 fn sky_and_sea(plane:vec2<f32>,t:f32,water:vec3<f32>) -> vec3<f32> {
@@ -32,34 +46,64 @@ fn sky_and_sea(plane:vec2<f32>,t:f32,water:vec3<f32>) -> vec3<f32> {
     let flash=smoothstep(0.49,0.71,surf.r)*0.18+surf.g*0.15;
     var c=mix(water,vec3(0.09,0.64,0.72)+flash,smoothstep(-1.5,0.,edge)*0.72);
     if edge> -0.05 {
-        let cloud_uv=plane*vec2(0.010,0.045)+vec2(0.002*t,0.);
-        let cloud=sample_field(cloud_uv);
-        let wisps=sample_field(cloud_uv*2.1+cloud.rb*0.15);
+        // A distant sunset with two wind layers. Offset samples light the
+        // ocean-facing edges of the cloud bank without a volumetric march.
+        let dx=x-0.91*view.world_position.x;
+        let sun_delta=vec2(dx+6.8,h-7.15);
+        let sun=length(sun_delta);
         let height=max(0.,h-1.42);
-        let warm=vec3(1.,0.91,0.74);
-        var sky=mix(warm,vec3(0.06,0.40,0.70),smoothstep(-2.,9.,height));
-        sky=mix(sky,vec3(1.,0.98,0.91),smoothstep(0.49,0.74,cloud.r*0.75+wisps.r*0.25)*0.83);
-        let sun=length(vec2((x+6.+view.world_position.x*(-0.6)),h-6.));
-        sky+=vec3(1.,0.83,0.52)*(0.43/(1.+sun*sun*0.44)+0.70*(1.-smoothstep(0.43,0.49,sun)));
-        let far_x=x*0.52+0.48*view.world_position.x;
+        let cloud_uv=vec2(dx*0.012+t*0.0021,h*0.034);
+        let distortion=sample_field(cloud_uv*0.69);
+        let uv0=cloud_uv+0.064*distortion.rb;
+        let cloud=sample_field(uv0);
+        let wisps=sample_field(uv0*2.54+cloud.rb*0.11-vec2(t*0.003,0.));
+        let detail_cloud=sample_field(uv0*5.4+wisps.br*0.12);
+        let density=cloud.r*0.68+wisps.r*0.23+detail_cloud.r*0.09;
+        let bank=smoothstep(0.452,0.57,density);
+        let lit_edge=smoothstep(0.0,0.12,density-sample_field(uv0-vec2(0.012,0.024)).r);
+        let peach=vec3(1.,0.62,0.43);
+        let gold=vec3(1.,0.82,0.47);
+        let zenith=mix(vec3(0.47,0.35,0.66),vec3(0.055,0.18,0.48),smoothstep(5.,15.,height));
+        var sky=mix(vec3(1.,0.86,0.59),peach,smoothstep(0.,3.8,height));
+        sky=mix(sky,zenith,smoothstep(2.1,10.,height));
+        let haze=1./(1.+sun*sun*0.036);
+        let ray=sample_field(vec2(atan2(sun_delta.y,sun_delta.x)*0.63662+t*0.002,0.37));
+        sky+=gold*(0.185+0.36*ray.r)*haze;
+        let cloud_color=mix(vec3(0.96,0.43,0.38),vec3(0.22,0.20,0.48),smoothstep(3.,14.,height))
+            +vec3(0.39,0.24,0.12)*(lit_edge+wisps.b*0.27);
+        sky=mix(sky,cloud_color,bank*0.86);
+        sky+=vec3(1.,0.66,0.34)*smoothstep(0.424,0.478,density)*(1.-bank)*(0.33+0.48*haze);
+        sky+=gold*(0.88/(1.+sun*sun*0.78)+0.97*(1.-smoothstep(0.80,0.84,sun)));
+        // Gliding terns at a distance.
+        for(var j=0; j<5; j++){
+            let f=f32(j);
+            let bird=vec2(dx+3.8-f*1.48-3.4*sin(t*0.17),h-6.65-0.92*sin(f*1.82+t*0.48));
+            let wing=abs(bird.x)*(2.45+0.53*cos(f));
+            let line=bird.y-wing*(0.21+0.11*sin(5.2*t+f*2.3)-0.16*wing);
+            sky=mix(sky,vec3(0.19,0.13,0.28),0.83*(1.-smoothstep(0.005,0.05,abs(line)))*(1.-smoothstep(0.45,1.,wing)));
+        }
+        let far_x=x-0.72*view.world_position.x;
         let coast=sample_field(vec2(far_x*0.019,0.22));
         let detail=sample_field(vec2(far_x*0.11,height*0.09));
         let spine=1.33+max(0.,coast.r-0.37)*4.9+0.42*coast.b+detail.r*0.26;
-        sky=mix(sky,vec3(0.42,0.61,0.72),0.59*(1.-smoothstep(spine,spine+0.05,h)));
+        sky=mix(sky,vec3(0.53,0.31,0.51),0.72*(1.-smoothstep(spine,spine+0.05,h)));
         let near=sample_field(vec2(far_x*0.023+0.37,0.67));
         let crest=1.28+max(0.,near.r-0.38)*2.6+0.33*near.b+0.15*detail.a;
-        sky=mix(sky,vec3(0.23,0.46,0.54)+0.15*detail.r,0.74*(1.-smoothstep(crest,crest+0.028,h)));
+        sky=mix(sky,vec3(0.15,0.16,0.34)+0.13*detail.r,0.91*(1.-smoothstep(crest,crest+0.028,h)));
         // A compressed scroll of wavelets, with broken reflections beneath the sun.
         let v=clamp((h-wave(x,t)*0.62)/1.45,0.,1.);
         let waveNoise=sample_field(vec2(x*0.061+0.018*t,v*0.6-t*0.08));
         let glint=sample_field(vec2(x*0.098-t*0.039,0.53/(1.18-v)+t*0.084+waveNoise.r*0.16));
-        let track=1./(1.+0.46*pow(abs(x+6.-view.world_position.x*0.6),2.));
-        let sea=mix(vec3(0.045,0.40,0.57),vec3(0.25,0.6,0.73),v)
-            +vec3(0.5,0.77,0.91)*(glint.r-0.43+glint.g*0.19)
-            +vec3(1.,0.86,0.62)*track*(0.25+smoothstep(0.42,0.71,glint.b)*0.84);
+        let track=1./(1.+0.18*sun_delta.x*sun_delta.x);
+        let sea=mix(vec3(0.04,0.32,0.52),vec3(0.64,0.43,0.6),v)
+            +vec3(0.91,0.68,0.78)*(glint.r-0.46+glint.g*0.22)
+            +vec3(1.,0.71,0.36)*track*(0.28+smoothstep(0.41,0.63,glint.b)*1.39);
         c=mix(c,mix(sea,sky,smoothstep(1.36,1.45,h)),smoothstep(-0.05,0.02,edge));
     }
-    let crest=1.-smoothstep(0.,0.045+surf.g*0.13,abs(edge));
+    let foam=sample_field(vec2(x*0.115+t*0.091,edge*0.57+t*0.047)+0.08*surf.rb);
+    let froth=smoothstep(0.48,0.69,foam.r+0.14*surf.g);
+    let crest=1.-smoothstep(0.,0.051+surf.g*0.12+0.073*froth,abs(edge));
+    c+=vec3(0.68,0.91,0.93)*froth*(0.4+foam.g*0.6)*(1.-smoothstep(0.01,0.52,abs(edge+0.1)));
     return mix(c,vec3(0.87,1.,1.),crest*0.93);
 }
 
@@ -78,6 +122,10 @@ fn ocean(pos: vec3<f32>, t: f32) -> vec3<f32> {
     let shaft = (smoothstep(0.39,0.8,bands.r)*0.23+threads.b*0.09+bands.g*0.105+smoothstep(0.42,0.64,threads.r)*0.071)
         *smoothstep(-6.,13.,h)*pool*(1.-0.54*smoothstep(6.,13.,eye.y));
     var c = water_light(h)*(0.70+0.30*pool) + vec3(0.86,1.,1.)*shaft;
+    if h< -6. {
+        let seam=sample_field(vec2((x+0.24*h)*0.039+0.006*t,h*0.008));
+        c+=vec3(0.22,0.67,0.9)*(seam.g*0.08+smoothstep(0.37,0.75,seam.r)*0.24)*smoothstep(6.,20.,-h);
+    }
     if h>6.0 {
         // Use a virtual eye below the waves as the real camera crosses the
         // surface. This avoids collapsing the entire reflection to one texel.
@@ -115,7 +163,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         c=ocean(p,t);
     } else {
         let normal=normalize(in.world_normal);
-        let uv=vec2(p.x+0.47*p.z,p.y-0.81*p.z);
+        let warp=vec2(sin(p.y*1.6+t*3.),sin(p.x*1.4-t*2.));
+        let uv=vec2(p.x+0.47*p.z,p.y-0.81*p.z)+dive.w*warp*0.48;
         let broad=sample_field(uv*0.18);
         let fine=sample_field(uv*0.68+broad.rb*0.084);
         let n=normalize(normal+vec3(fine.r-0.5,broad.b-0.5,fine.b-0.5)*0.28);
@@ -137,10 +186,17 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         c+=vec3(0.04,0.11,0.16)*(1.-light);
         let haze=smoothstep(6.,27.,-p.z);
         c=mix(c,water_light(p.y),0.88*haze);
+        let depth=smoothstep(9.,26.,-p.y);
+        let mist=depth*smoothstep(3.,15.,-p.z);
+        let ribbon=sample_field(vec2((p.x+0.29*p.y)*0.043+t*0.008,p.y*0.006+t*0.004));
+        let lumen=0.46*ribbon.g+smoothstep(0.38,0.68,ribbon.r);
+        c=mix(c,water_light(p.y)*(0.85+0.42*lumen),0.8*mist);
+        c+=depth*vec3(0.05,0.34,0.45)*(0.27+light)*lumen*0.27;
+        c+=vec3(0.44,0.85,1.)*mist*smoothstep(0.932,0.99,b.a);
         // Occlusion beneath piers, and a cooler grade at the edges of the cave.
         let foot=min(min(abs(abs(p.x+5.03)-3.3),abs(abs(p.x-27.)-3.3)),min(abs(abs(p.x+26.18)-3.3),abs(abs(p.x-13.)-3.3)));
         let contact=1.-smoothstep(0.6,2.8,length(vec2(foot,(p.z+5.)*0.57)));
-        let shade=1.-0.59*contact*light*(1.-smoothstep(-5.5,-3.,p.y));
+        let shade=1.-0.59*contact*light*(1.-smoothstep(-5.5,-3.,p.y))*(1.-depth);
         let edge=smoothstep(0.21,0.76,abs((p.x-view.world_position.x)/(view.world_position.z-p.z)));
         let roughness=0.58+0.35*fine.a;
         let wet=pow(max(0.,dot(n,normalize(vec3(-0.28,0.72,0.67)))),12.);
@@ -153,11 +209,46 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let shore=plane.y-12.-wave(plane.x,t);
             // Above the surface the wet stone reflects skylight. Fade out
             // the projected underwater caustics before the rock dries.
-            let dry=tint.rgb*(sun+grain+0.11)+vec3(0.045,0.10,0.135)+moss*vec3(0.11,0.09,0.01);
+            let dry=tint.rgb*(sun+grain)*vec3(1.45,0.72,0.64)+vec3(0.084,0.046,0.17)+vec3(0.46,0.18,0.02)*light+moss*vec3(0.11,0.09,0.01);
             c=mix(c,dry,smoothstep(-0.2,0.22,shore));
             c=mix(c,vec3(0.075,0.43,0.52),0.48*smoothstep(-1.14,0.,shore)*(1.-smoothstep(0.,0.12,shore)));
             c+=vec3(0.31,0.49,0.54)*(1.-smoothstep(0.,0.055+0.072*broad.g,abs(shore)));
         }
+    }
+    let eye3=view.world_position;
+    let at=eye3.xy+(p.xy-eye3.xy)*eye3.z/(eye3.z-p.z);
+    if dive.z>0.0 {
+        // Sweep on the gameplay plane so the echo coincides with the
+        // expanding combat ring even across several layers of parallax.
+        let night=smoothstep(0.,1.,dive.z);
+        var lit=0.;
+        var front=0.;
+        for(var j=0;j<3;j++){
+            let e=echoes[j];
+            let age=select(t-e.z,t+3600.-e.z,t<e.z);
+            let r=length(at-e.xy);
+            let arrival=age-r/21.;
+            let gate=e.w*(1.-smoothstep(16.,23.,r));
+            lit=max(lit,gate*smoothstep(-0.1,0.06,arrival)*(1.-smoothstep(0.,1.75,arrival)));
+            front=max(front,gate/(1.+300.*arrival*arrival));
+        }
+        let lamp=0.44*(1.-smoothstep(1.,6.5,length(at-dive.xy)));
+        let light=max(lamp,lit);
+        let edge_light=0.65+0.42*abs(in.world_normal.y);
+        let dark=c*vec3(0.083,0.11,0.21)+vec3(0.003,0.007,0.024);
+        let sonar=c*vec3(0.53,0.87,1.03)+vec3(0.029,0.073,0.16)*edge_light;
+        c=mix(c,mix(dark,sonar,light)+front*vec3(0.10,0.37,0.55)*edge_light,night);
+    }
+    if dive.z>0.55 && p.z< -4. {
+        let lamp=sample_field(vec2(p.x*0.07,p.y*0.08+t*0.008));
+        let dots=smoothstep(0.77,0.92,lamp.r)*smoothstep(0.54,0.7,lamp.b+0.1*sin(p.x+t*1.5));
+        c+=vec3(0.12,0.75,0.68)*dots*smoothstep(0.55,1.,dive.z);
+    }
+    if dive.w>0. {
+        let v=at-dive.xy;
+        let rings=length(v)*0.88-2.7*t+sin(v.y*0.6+t)+0.7*cos(v.x-t);
+        let hue=0.5+0.5*cos(vec3(0.,2.094,4.188)+rings+1.8*c.g);
+        c=mix(c,c*(0.54+1.64*hue)+hue*(0.08+0.16*sin(2.4*rings)*sin(2.4*rings)),dive.w);
     }
     c=clamp(c,vec3(0.),vec3(1.));
     return vec4(c*c,1.);

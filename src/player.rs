@@ -36,7 +36,7 @@ pub struct DashState {
     pub active: f32,
 }
 #[derive(Component, Default)]
-struct TrailEmitter(f32);
+pub(crate) struct TrailEmitter(f32);
 #[derive(Component)]
 struct Spray {
     velocity: Vec2,
@@ -47,6 +47,8 @@ pub struct Stroke {
     pub facing: f32,
     pitch: f32,
     bank: f32,
+    bend: f32,
+    yaw: f32,
     flight: Option<Flight>,
     recovery: f32,
 }
@@ -56,6 +58,8 @@ impl Default for Stroke {
             facing: 1.,
             pitch: 0.,
             bank: 0.,
+            bend: 0.,
+            yaw: 0.,
             flight: None,
             recovery: 0.,
         }
@@ -78,7 +82,7 @@ pub const SURFACE: f32 = 12.;
 const GRAVITY: f32 = 21.;
 
 #[derive(Resource)]
-struct TrailAssets {
+pub(crate) struct TrailAssets {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
     drop: Handle<Mesh>,
@@ -104,6 +108,7 @@ pub fn spawn_player(
     let eye_mesh = meshes.add(Sphere::new(0.049).mesh().uv(12, 8));
     let eye_glint_mesh = meshes.add(Sphere::new(0.013).mesh().uv(8, 5));
     let body_mat = skins.add(SkinMaterial {
+        light: Vec4::ZERO,
         field: shared.0.clone(),
     });
     let eye_mat = mats.add(StandardMaterial {
@@ -194,9 +199,11 @@ fn splash(commands: &mut Commands, assets: &TrailAssets, x: f32, carry: f32) {
     }
 }
 
-fn swim(
+pub(crate) fn swim(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&Gamepad>,
+    dive: Res<crate::maze::Dive>,
     mut q: Query<
         (
             &mut Transform,
@@ -235,9 +242,15 @@ fn swim(
     if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
         input.y -= 1.0;
     }
-    let action = keys.any_just_pressed([KeyCode::Space, KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let pad = pads.iter().next();
+    if let Some(stick) = pad.map(Gamepad::left_stick).filter(|s| s.length() > 0.18) {
+        input = stick;
+    }
+    let action = keys.any_just_pressed([KeyCode::Space, KeyCode::ShiftLeft, KeyCode::ShiftRight])
+        || pad.is_some_and(|g| g.just_pressed(GamepadButton::South));
     let facing = stroke.facing;
     let request_flip = action && stroke.can_flip();
+    let start = t.translation;
     let nose_before = t.transform_point(ROSTRUM);
     if let Some(flight) = stroke.flight.as_mut() {
         // The same launch impulse drives position, the dive angle and the
@@ -281,25 +294,39 @@ fn swim(
     } else {
         stroke.recovery = (stroke.recovery - dt).max(0.);
         if action && dash.cooldown <= 0. {
-            dash.active = 0.28;
-            dash.cooldown = 1.1;
+            dash.active = 0.24;
+            dash.cooldown = 0.68;
             v.0 = input.try_normalize().unwrap_or(
                 (t.rotation * Vec3::X)
                     .truncate()
                     .normalize_or(Vec2::X * facing),
-            ) * 24.;
+            ) * if dive.rush > 0. { 42. } else { 34. };
         }
         if stroke.recovery > 0. {
             input.y = input.y.min(0.);
         }
-        let drive = input.normalize_or_zero();
-        let drag = if drive == Vec2::ZERO { 1.65 } else { 2.1 };
-        let decay = (-drag * dt).exp();
-        v.0 = v.0 * decay + drive * (21. / drag) * (1. - decay);
-        v.0 =
-            v.0.clamp_length_max(if dash.active > 0. { 27. } else { 11. });
-        t.translation.y = (t.translation.y + v.0.y * dt).max(-17.);
-        if v.0.x.abs() > 0.65 {
+        // Preserve glide on release, bite into turns, and let the dash
+        // shed momentum continuously instead of clamping it at timeout.
+        let drive = input.clamp_length_max(1.);
+        let speed = if dive.rush > 0. { 24. } else { 16.5 };
+        let turn = 1. - drive.dot(v.0.normalize_or_zero());
+        let drag = if drive == Vec2::ZERO {
+            1.65
+        } else if dash.active > 0. {
+            1.7 + turn * 3.
+        } else {
+            5.1 + turn * 2.1
+        };
+        let old = v.0;
+        let blend = 1. - (-drag * dt).exp();
+        let next = old.lerp(drive * speed, blend);
+        // Carry part of the forward impulse into a curved turn.
+        let carry = (1. - turn).max(0.) * old.length().min(speed);
+        v.0 = next.normalize_or_zero() * next.length().max(carry * drive.length());
+        let bend = old.normalize_or_zero().perp_dot(drive) * stroke.facing;
+        stroke.bend += (bend - stroke.bend) * (1. - (-8. * dt).exp());
+        t.translation.y += v.0.y * dt;
+        if v.0.x.abs() > 0.95 {
             stroke.facing = v.0.x.signum();
         }
         let pitch = if v.0.length() > 0.6 {
@@ -307,8 +334,9 @@ fn swim(
         } else {
             0.
         };
+        let pitch = pitch * (v.0.length() / 3.).min(1.);
         let turn = pitch - stroke.pitch;
-        stroke.pitch += turn * (1. - (-9. * dt).exp());
+        stroke.pitch += turn * (1. - (-12. * dt).exp());
         stroke.bank += (turn.clamp(-0.42, 0.42) - stroke.bank) * (1. - (-6. * dt).exp());
         if t.translation.y >= SURFACE && v.0.y > 0. {
             t.translation.y = SURFACE;
@@ -330,23 +358,58 @@ fn swim(
             splash(&mut commands, &trail_assets, t.translation.x, v.0.x);
         }
     }
-    t.translation.x = (t.translation.x + v.0.x * dt).clamp(-34., 34.);
+    t.translation.x += v.0.x * dt;
+    // Resolve long boosts in short steps, including after a slow frame.
+    // Keep motion tangent to a wall so diagonal steering slides around corners.
+    let displacement = t.translation - start;
+    let steps = (displacement.length() / 0.62).ceil().max(1.) as usize;
+    let mut step = displacement / steps as f32;
+    t.translation = start;
+    for _ in 0..steps {
+        t.translation += step;
+        for (solid, half) in &solids {
+            let offset = (t.translation - solid.translation).truncate();
+            let overlap = half.0 + Vec2::new(0.83, 0.63) - offset.abs();
+            if overlap.min_element() > 0. {
+                let k = usize::from(overlap.y <= overlap.x);
+                t.translation[k] += offset[k].signum() * overlap[k];
+                v.0[k] = 0.;
+                step[k] = 0.;
+            }
+        }
+        if t.translation.y > -11.5 {
+            t.translation.x = t.translation.x.clamp(-34., 34.);
+        }
+        if state.glyphs < 3
+            && (t.translation.y + 0.8).abs() < 4.5
+            && (t.translation.x - 27.).abs() < 3.
+        {
+            t.translation.x = if t.translation.x < 27. { 24. } else { 30. };
+            v.0.x = 0.;
+            step.x = 0.;
+        }
+    }
     let yaw = if stroke.facing < 0. {
         std::f32::consts::PI
     } else {
         0.
     };
-    let goal = Quat::from_rotation_y(yaw)
+    stroke.yaw += (yaw - stroke.yaw) * (1. - (-14. * dt).exp());
+    let goal = Quat::from_rotation_y(stroke.yaw)
         * Quat::from_rotation_z(stroke.pitch)
         * Quat::from_rotation_x(stroke.bank);
-    let response = if stroke.flight.is_some() { 45. } else { 16. };
+    let response = if stroke.flight.is_some() { 52. } else { 23. };
     t.rotation = t.rotation.slerp(goal, 1. - (-response * dt).exp());
     let nose = t.transform_point(ROSTRUM);
     if nose_before.y >= SURFACE && nose.y < SURFACE && v.0.y < -4. {
         splash(&mut commands, &trail_assets, nose.x, v.0.x);
     }
     let underwater = stroke.flight.is_none() && stroke.recovery <= 0.;
-    let bubble_interval = if dash.active > 0. { 0.015 } else { 0.063 };
+    let bubble_interval = if dash.active > 0. || dive.rush > 0. {
+        0.015
+    } else {
+        0.048
+    };
     emitter.0 += dt;
     if underwater
         && v.0.length() > 2.0
@@ -366,30 +429,10 @@ fn swim(
         ));
         emitter.0 = 0.0;
     }
-    for (solid, half) in &solids {
-        let offset = (t.translation - solid.translation).truncate();
-        let overlap = half.0 + Vec2::new(0.83, 0.63) - offset.abs();
-        if overlap.min_element() > 0. {
-            if overlap.x < overlap.y {
-                t.translation.x += offset.x.signum() * overlap.x;
-                v.0.x = 0.;
-            } else {
-                t.translation.y += offset.y.signum() * overlap.y;
-                v.0.y = 0.;
-            }
-        }
-    }
-    if (state.glyphs < 3 || (t.translation.y + 0.8).abs() >= 3.) && t.translation.x > 24. {
-        t.translation.x = 24.;
-        v.0.x = v.0.x.min(0.);
-    }
-    if t.translation.x > 25.0 {
-        t.translation.x = t.translation.x.min(27.0);
-    }
 }
 
 #[derive(Component)]
-struct DashBubble {
+pub(crate) struct DashBubble {
     life: f32,
 }
 fn animate_tail(
@@ -419,11 +462,11 @@ fn animate_tail(
     let speed = velocity.0.length();
     let airborne = stroke.flight.is_some();
     for (handle, mut body) in &mut skin {
-        let power = if airborne { 0. } else { (speed / 11.).min(1.) };
+        let power = if airborne { 0. } else { (speed / 17.).min(1.) };
         body.power += (power - body.power) * (1. - (-7. * time.delta_secs()).exp());
         let glide_target = if airborne { 1. } else { 0. };
         body.glide += (glide_target - body.glide) * (1. - (-10. * time.delta_secs()).exp());
-        body.phase += time.delta_secs() * (2.3 + 5.5 * body.power);
+        body.phase += time.delta_secs() * (2.3 + 7.2 * body.power);
         let Some(mut mesh) = meshes.get_mut(&handle.0) else {
             continue;
         };
@@ -436,9 +479,16 @@ fn animate_tail(
             // Flex from the ribcage through the peduncle. The tip follows
             // the stroke with a phase lag and a shorter lever on the upstroke.
             let u = ((0.65 - p[0]) / 3.1).clamp(0., 1.);
-            let beat = (body.phase - 3.8 * u).sin();
+            let beat = (body.phase - 4.15 * u).sin();
+            let wave = u * u * (3. - 2. * u);
+            let curve = if airborne {
+                0.
+            } else {
+                stroke.bend * 0.97 * wave
+            };
             let lift = 0.86 * body.glide + 0.78 * body.power * (1. - body.glide);
-            v[1] = p[1] + u * u * (lift + beat * (0.112 + body.power * 0.73));
+            v[1] = p[1] + curve + u * u * lift + wave * beat * (0.104 + body.power * 0.72);
+            v[1] += 0.058 * (body.phase - 1.8 * u).sin() * body.power * (1. - u);
             v[0] = p[0] + u * u * body.power * (0.16 * beat * beat - 0.17);
             v[2] = p[2] + u * u * stroke.bank * 0.43;
         }
@@ -472,7 +522,7 @@ fn breath_and_level(
     {
         breath.0 = 1.0;
     } else {
-        breath.0 = (breath.0 - time.delta_secs() * 0.025).max(0.0);
+        breath.0 = (breath.0 - time.delta_secs() * 0.019).max(0.0);
     }
     state.elapsed += time.delta_secs();
 }

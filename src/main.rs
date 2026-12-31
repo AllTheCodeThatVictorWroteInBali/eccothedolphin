@@ -1,7 +1,11 @@
+mod abyss;
+mod chart;
+mod effects;
 mod geometry;
 mod hud;
 mod level;
 mod materials;
+mod maze;
 mod player;
 mod sonar;
 
@@ -15,6 +19,7 @@ use bevy::{
 #[derive(Resource, Default)]
 pub struct RunState {
     pub glyphs: u8,
+    pub run: u32,
     pub cleared: bool,
     pub elapsed: f32,
     pub debug: bool,
@@ -60,11 +65,18 @@ fn main() {
         .add_systems(PreStartup, materials::bake_field)
         .add_systems(Startup, setup)
         .add_systems(PreUpdate, capture.after(bevy::input::InputSystems))
-        .add_systems(Update, (follow_player, ocean_tint))
+        .add_systems(
+            PostUpdate,
+            (follow_player, ocean_tint).before(TransformSystems::Propagate),
+        )
         .add_plugins((
             MaterialPlugin::<materials::ReefMaterial>::default(),
             MaterialPlugin::<materials::SkinMaterial>::default(),
             level::LevelPlugin,
+            maze::MazePlugin,
+            abyss::AbyssPlugin,
+            effects::EffectsPlugin,
+            chart::ChartPlugin,
             player::PlayerPlugin,
             sonar::SonarPlugin,
             hud::HudPlugin,
@@ -73,6 +85,9 @@ fn main() {
 }
 
 fn follow_player(
+    dive: Res<maze::Dive>,
+    mut drift: Local<Vec3>,
+    enemies: Query<(&maze::Enemy, &Transform), Without<Camera3d>>,
     time: Res<Time>,
     player: Query<(&Transform, &player::Velocity, &player::Stroke), With<player::Player>>,
     mut camera: Query<&mut Transform, (With<Camera3d>, Without<player::Player>)>,
@@ -82,17 +97,32 @@ fn follow_player(
     };
     // Lead the rise, then keep the horizon in view at the crest.
     let rise = ((p.translation.y - 4.) / 8.).clamp(0., 1.);
-    let lead = v.0.y.clamp(-5., 12.) * 0.19 * rise;
+    let speed = (v.0.length() / 22.).min(1.);
+    let lead = v.0.y.clamp(-18., 14.) * 0.21;
+    let depth = (-p.translation.y / 17.).clamp(0., 1.);
+    let mut desired = Vec3::new(v.0.x * 0.24, lead, speed * 4.5);
+    if let Some((_, boss)) = enemies.iter().find(|(e, _)| e.species == b'O' && e.hp > 0) {
+        let offset = boss.translation - p.translation;
+        let close = ((22. - offset.length()) / 10.).clamp(0., 1.);
+        desired += Vec3::new(offset.x * 0.32, offset.y * 0.3, 3.8) * close;
+    }
+    *drift = drift.lerp(desired, 1. - (-8.5 * time.delta_secs()).exp());
     let target = Vec3::new(
-        p.translation.x + 0.55 * stroke.facing,
-        (p.translation.y * 0.93 + 1.8 + lead).min(17.45),
-        18. + 1.8 * rise,
+        p.translation.x + 0.55 * stroke.facing + drift.x,
+        (p.translation.y + 1.8 + depth * 0.6 + drift.y).min(18.3),
+        18. + 3.6 * depth + drift.z + rise,
     );
+    if c.translation.distance(target) > 32. {
+        c.translation = target;
+    }
     c.translation = c
         .translation
-        .lerp(target, 1. - (-(3.2 + rise * 3.) * time.delta_secs()).exp());
+        .lerp(target, 1. - (-(6.5 + rise) * time.delta_secs()).exp());
     let look_target = Vec3::new(c.translation.x, c.translation.y - 2.0, -2.0);
     c.look_at(look_target, Vec3::Y);
+    if dive.vision() > 0. {
+        c.rotate_local_z(dive.vision() * 0.027 * (time.elapsed_secs() * 2.35).sin());
+    }
 }
 
 fn setup(mut commands: Commands) {

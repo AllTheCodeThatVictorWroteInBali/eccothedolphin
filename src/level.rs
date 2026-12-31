@@ -67,6 +67,9 @@ fn build_level(
     let field = &shared.0;
     let mut surface = |r, g, b, k| {
         reef.add(ReefMaterial {
+            water: Vec4::ZERO,
+            echoes: [Vec4::ZERO; 3],
+            wake: Vec4::ZERO,
             tint: Vec4::new(r, g, b, k),
             field: field.clone(),
         })
@@ -97,9 +100,9 @@ fn build_level(
             .with_rotation(Quat::from_rotation_z(a))
     };
     commands.spawn((
-        Mesh3d(meshes.add(Rectangle::new(190., 110.))),
+        Mesh3d(meshes.add(Rectangle::new(340., 290.))),
         MeshMaterial3d(ocean),
-        Transform::from_xyz(0., 0., -38.),
+        Transform::from_xyz(0., -60., -38.),
     ));
     // Open the skylight above the channel, framing it with broken basalt.
     for (i, (x, y, z, w, h, d, a)) in [
@@ -226,14 +229,6 @@ fn build_level(
             Transform::from_xyz(x, top - 3., 0.),
         ));
     }
-    for i in 0..20 {
-        let x = -38. + 4. * i as f32;
-        commands.spawn((
-            Mesh3d(reef_meshes[i % 4].clone()),
-            MeshMaterial3d(cliff.clone()),
-            tr(x, -20., -3.5, 3.5, 2.3, 4., 0.1),
-        ));
-    }
     // Carved piers and separate wedge stones around each vault.
     for (x, y, z) in [
         (-5.03, 0.32, -5.),
@@ -358,7 +353,9 @@ fn build_level(
     let rune_bar = meshes.add(Cuboid::new(0.075, 0.34, 0.045));
     // Three rune crystals sit in small octagonal frames.
     let ring_mesh = meshes.add(Torus::new(0.66, 0.73));
-    for (i, (x, y)) in [(-14.0, -12.3), (0.0, 8.0), (10.0, -1.0)]
+    for (i, (x, y)) in crate::maze::cells()
+        .filter(|(_, c)| *c == b'G')
+        .map(|(v, _)| (v.x, v.y))
         .into_iter()
         .enumerate()
     {
@@ -544,22 +541,6 @@ fn build_level(
             tr(x, -5.98, 2.82, size, size, size, x.sin()),
         ));
     }
-    for (i, x) in [-30., -18., -11., -7., 0., 2., 7., 12., 16., 22., 28.]
-        .into_iter()
-        .enumerate()
-    {
-        let size = 1.3 + 0.57 * (i as f32 * 4.5).sin();
-        commands.spawn((
-            Mesh3d(coral.clone()),
-            MeshMaterial3d(lilac.clone()),
-            tr(x, -17.7, -1.8, size, size, size, 0.31),
-        ));
-        commands.spawn((
-            Mesh3d(blade.clone()),
-            MeshMaterial3d(olive.clone()),
-            tr(x - 1., -17.7, -2., 1., size * 0.42, 1., -0.12),
-        ));
-    }
     // The sliding seal retracts into the lintel. The portal sits behind it.
     let disk = meshes.add(Circle::new(2.45));
     commands.spawn((
@@ -597,19 +578,6 @@ fn build_level(
                 ));
             }
         });
-
-    let vent_mat = mats.add(StandardMaterial {
-        base_color: Color::srgb(0.20, 0.82, 0.84),
-        emissive: LinearRgba::rgb(0.05, 0.40, 0.46),
-        metallic: 0.15,
-        ..default()
-    });
-    commands.spawn((
-        AirVent,
-        Mesh3d(meshes.add(geometry::octahedron(0.58))),
-        MeshMaterial3d(vent_mat),
-        Transform::from_xyz(2.0, -12., -0.3),
-    ));
 
     // Fixed small fish school with dart-shaped bodies and articulated fork tails.
     let fish_mesh = meshes.add(geometry::diamond_fish());
@@ -785,7 +753,7 @@ fn update_gate(
         }
     }
     if let (Ok(p), true) = (player.single(), state.glyphs >= 3) {
-        if p.translation.x > 26.5 && (p.translation.y + 0.8).abs() < 3.0 {
+        if (p.translation.x - 27.).abs() < 1.6 && (p.translation.y + 0.8).abs() < 3.0 {
             state.cleared = true;
         }
     }
